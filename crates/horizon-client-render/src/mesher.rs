@@ -431,6 +431,7 @@ impl Mesher<'_> {
             }
         }
         let pad = &scratch.padded;
+        let mut sediment = riverlight::Sediment::new(region, self.hidden_states);
         solid_rows(pad, &self.tables.solid, &mut scratch.solid_rows);
         let opaque = &scratch.solid_rows;
         let (open, hidden) = row_masks(opaque);
@@ -816,7 +817,7 @@ impl Mesher<'_> {
                         landscape.shape(
                             self,
                             pad,
-                            center,
+                            &mut sediment,
                             &mut out,
                             start,
                             riverlight::BakedBlock {

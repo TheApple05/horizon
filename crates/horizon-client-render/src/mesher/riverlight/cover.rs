@@ -1,6 +1,6 @@
 //! Sampling the emitted triangles (including their actual diagonal) keeps
 //! stems, basal rosettes and stones seated on the terrain after deformation.
-use super::{IVec3, Kind, Paint, SectionMesh, Site, Vec3, mix};
+use super::{IVec3, Kind, Paint, SectionMesh, Sediment, Site, Vec3, mix};
 
 const TAU: f32 = std::f32::consts::TAU;
 const GOLDEN: f32 = 2.399_963_1;
@@ -115,13 +115,19 @@ impl Site<'_> {
     // Sample the same lattice displacement on both halves of a two-block
     // plant. The lower of the two possible face diagonals keeps the base
     // seated even when a pack rotates the soil model at random.
-    pub(super) fn anchor(&self, out: &mut SectionMesh, start: [usize; 2], upper: bool) {
+    pub(super) fn anchor(
+        &self,
+        out: &mut SectionMesh,
+        start: [usize; 2],
+        upper: bool,
+        sediment: &mut Sediment<'_>,
+    ) {
         let base = if upper { IVec3::NEG_Y } else { IVec3::ZERO };
         if !self.at(base - IVec3::Y).ground() {
             return;
         }
         let first = [IVec3::ZERO, IVec3::X, IVec3::X + IVec3::Z, IVec3::Z]
-            .map(|d| self.displacement(d + base));
+            .map(|d| self.displacement(d + base, sediment));
         let other = [first[1], first[0], first[3], first[2]];
         for group in [&mut out.solid[start[0]..], &mut out.translucent[start[1]..]] {
             for v in group {

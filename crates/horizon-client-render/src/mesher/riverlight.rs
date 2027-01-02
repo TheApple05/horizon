@@ -4,6 +4,7 @@
 pub(crate) mod blades;
 mod cover;
 mod grove;
+mod sediment;
 mod surface;
 #[cfg(test)]
 mod tests;
@@ -15,6 +16,7 @@ use super::{
 use crate::{resource_source::ResourceRoot, sprites::Sprites};
 use glam::{IVec3, Vec3};
 use horizon_world::registry::BlockRegistry;
+pub(super) use sediment::Sediment;
 use surface::{mix, seed};
 
 #[derive(serde::Deserialize)]
@@ -80,6 +82,10 @@ pub(crate) struct Landscape {
 }
 
 impl Landscape {
+    pub(crate) fn landforms(&self) -> bool {
+        self.settings.landforms
+    }
+
     pub(crate) fn load(
         root: &ResourceRoot,
         registry: &BlockRegistry,
@@ -229,7 +235,7 @@ impl Landscape {
     // sides of a double-sided sheet share the exact same new corner.
     pub(super) fn water(&self, pad: &Padded, pos: [i32; 3], vertices: &mut [TerrainVertex]) {
         let cell = IVec3::from_array(pos);
-        if !self.settings.landforms || self.kind(pad, cell) != Kind::Water {
+        if !self.landforms() || self.kind(pad, cell) != Kind::Water {
             return;
         }
         let mut shifts = [None; 4];
@@ -257,7 +263,7 @@ impl Landscape {
         &self,
         mesher: &Mesher<'_>,
         pad: &Padded,
-        center: &Chunk,
+        sediment: &mut Sediment<'_>,
         out: &mut SectionMesh,
         start: [usize; 2],
         block: BakedBlock,
@@ -282,12 +288,12 @@ impl Landscape {
             mesher,
         };
         match kind {
-            Kind::Herb { upper } if self.settings.landforms => site.anchor(out, start, upper),
+            Kind::Herb { upper } if self.landforms() => site.anchor(out, start, upper, sediment),
             Kind::Leaves => site.crown(out, start, distant, tint),
-            Kind::Stem { bark, end } if site.is_tree(center, kind) => {
+            Kind::Stem { bark, end } if site.is_tree(sediment.center(), kind) => {
                 site.stem(out, start, bark, end, distant)
             }
-            k if k.ground() && self.settings.landforms => {
+            k if k.ground() && self.landforms() => {
                 let mut offsets = [None; 8];
                 let mut top = None;
                 let mut shoulders = [None; 4];
@@ -307,7 +313,7 @@ impl Landscape {
                             let slot = (d.x + 2.0 * d.z + 4.0 * d.y) as usize;
                             corners |= 1 << slot;
                             let delta = offsets[slot]
-                                .get_or_insert_with(|| site.displacement(d.as_ivec3()));
+                                .get_or_insert_with(|| site.displacement(d.as_ivec3(), sediment));
                             v.pos = (p + *delta).to_array();
                         }
                         if up && top.is_none() {
@@ -362,11 +368,20 @@ struct Site<'a> {
 const UV: [[f32; 2]; 4] = [[0., 1.], [1., 1.], [1., 0.], [0., 0.]];
 
 impl Site<'_> {
-    fn displacement(&self, offset: IVec3) -> Vec3 {
-        let Some((mask, water)) = self.landscape.stencil(self.pad, self.cell + offset) else {
+    fn displacement(&self, offset: IVec3, sediment: &mut Sediment<'_>) -> Vec3 {
+        let local = self.cell + offset;
+        let Some((mask, water)) = self.landscape.stencil(self.pad, local) else {
             return Vec3::ZERO;
         };
-        surface::corner(mask, water, seed((self.origin + offset).to_array()))
+        let world = self.origin + offset;
+        let mut delta = surface::corner(mask, water, seed(world.to_array()));
+        if mask | water == 255 && water & 0xf0 != 0 {
+            let p = IVec3::new(local.x, world.y, local.z);
+            if let Some(y) = sediment.fit(&self.landscape.kinds, p, mask, delta) {
+                delta.y = y;
+            }
+        }
+        delta
     }
 
     fn at(&self, offset: IVec3) -> Kind {
