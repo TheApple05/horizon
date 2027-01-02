@@ -49,7 +49,7 @@ fn wet_film(input: MaterialInput, albedo: vec3f, gloss: f32, n: vec3f) -> WetFil
     if max(frame.wetness,frame.rain)<.001 || frame.dimension!=0
         || frame.precipitation!=1u || frame.eye_in!=0u { return dry; }
     let id = input.material;
-    if id!=4u && id!=5u && (id<10u || id>15u) { return dry; }
+    if id!=4u && id!=5u && (id<10u || id>15u) && (id<29u || id>43u) { return dry; }
 
     let face = input.normal;
     let sky = smoothstep(.63,.985,input.light.y);
@@ -57,8 +57,8 @@ fn wet_film(input: MaterialInput, albedo: vec3f, gloss: f32, n: vec3f) -> WetFil
     let saturation = moisture*sky*smoothstep(-.32,.24,face.y);
     if saturation<=.001 { return dry; }
 
-    let turf = id==10u;
-    let soil = id==11u || id==5u;
+    let turf = id==10u || id==33u || id==34u || id==41u || id==42u;
+    let soil = id==11u || id==5u || (id>=29u && id<=32u) || id==35u || id==43u;
     let bark = id==13u;
     let planks = id==14u;
     let world = frame.camera_position+input.position;

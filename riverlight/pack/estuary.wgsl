@@ -14,16 +14,34 @@ fn blend_soil(a: Soil, b: Soil, blend: f32) -> Soil {
         mix(a.slope,b.slope,t),mix(a.ao,b.ao,t),mix(a.gloss,b.gloss,t));
 }
 
-fn ground_sample(p: vec3f) -> vec4f {
-    let cell=p+frame.camera_fraction+vec3f(56.,16.,56.);
-    let rim=min(cell,vec3f(111.,31.,111.)-cell);
+struct BankSample {
+    normal: vec3f,
+    substrate: f32,
+    deposits: vec2f,
+    cliff: f32,
+}
+
+fn ground_uv(xz: vec2f, y: i32) -> vec2f {
+    return (xz+vec2f(.5,.5+128.*f32(y)))/vec2f(256.,7168.);
+}
+
+fn bank_layer(a: vec2f, b: vec2f, dy: f32) -> vec4f {
+    let top=textureSampleLevel(ground_grid,reflection_sampler,b,0.);
+    let bottom=textureSampleLevel(ground_grid,reflection_sampler,a,0.);
+    return mix(bottom,top,dy);
+}
+
+fn ground_sample(p: vec3f, default_soil: f32) -> BankSample {
+    let cell=p+frame.camera_fraction+vec3f(64.,24.,64.);
+    let rim=min(cell,vec3f(127.,55.,127.)-cell);
     let fade=smoothstep(0.,3.,min(min(rim.x,rim.z),rim.y));
-    if fade<=0. { return vec4f(0.); }
-    let scale=vec2f(112.,3584.);
-    let uv=(cell.xz+vec2f(.5,.5+floor(cell.y)*112.))/scale;
-    let a=textureSampleLevel(ground_grid,reflection_sampler,uv,0.);
-    let b=textureSampleLevel(ground_grid,reflection_sampler,uv+vec2f(0.,1./32.),0.);
-    return mix(a,b,fract(cell.y))*fade;
+    if fade<=0. { return BankSample(vec3f(0.),default_soil,vec2f(0.),0.); }
+    let a=ground_uv(cell.xz,i32(cell.y));
+    let b=ground_uv(cell.xz,i32(cell.y)+1);
+    let field=bank_layer(a,b,fract(cell.y));
+    let offset=vec2f(.5,0.);
+    let layers=bank_layer(a+offset,b+offset,fract(cell.y));
+    return BankSample(field.xyz*fade,mix(default_soil,layers.x,fade),vec2f(layers.y,field.w)*fade,layers.z*fade);
 }
 
 fn bed_height(origin: vec2f, q: vec2f, level: f32) -> f32 {
@@ -86,7 +104,7 @@ fn sediment(i: u32, p: vec3f, u: vec3f, v: vec3f, normal: vec3f, ray: vec3f, pix
     return Soil(paint.rgb,paint.a,grad,micro.b,micro.a);
 }
 
-fn riverbed(input: MaterialInput, base: vec3f, face: vec3f, cover: f32, current: Rock) -> Rock {
+fn riverbed(input: MaterialInput, base: vec3f, face: vec3f, cover: f32, substrate: f32, current: Rock) -> Rock {
     let d=length(input.position);
     if cover<.001 || d>=74. { return current; }
     var p=input.position+frame.camera_position;
@@ -102,10 +120,7 @@ fn riverbed(input: MaterialInput, base: vec3f, face: vec3f, cover: f32, current:
     let resting=smoothstep(.49,.86,grade+drift*.31);
     let sand=smoothstep(-.074,.12,drift+.13*(grade-.84));
     let grit=1.-smoothstep(.085,.47,abs(drift)*1.85+abs(grade-.76));
-    let area=face*face;
-    let axis=base*base;
-    let weights=(axis*axis+.25*area*area)*smoothstep(vec3f(.34),vec3f(.71),abs(face));
-    let w=weights/max(.000001,dot(weights,vec3f(1.)));
+    let w=chart_area(base,face);
     let facing=max(.075,abs(dot(ray,base)));
     let pixel=max(.00001,2.*d/(frame.resolution.y*abs(frame.projection[1].y)*sqrt(facing)));
     let relief=(1.-smoothstep(3.,10.,d))*smoothstep(.11,.40,facing)*RELIEF_SCALE;
@@ -145,7 +160,6 @@ fn riverbed(input: MaterialInput, base: vec3f, face: vec3f, cover: f32, current:
         }
         soil=blend_soil(wall,soil,w.y);
     }
-    let substrate=select(1.,0.,input.material==4u || input.material==12u);
     let strength=cover*mix(.24+.54*resting,1.,smoothstep(.02,.76,substrate+drift*.19))*(1.-smoothstep(38.,74.,d));
     let patina=(1.-sand)*smoothstep(.425,.73,forms.b+.27*(decay.a-.5));
     let dust=soil.color*(.975+.22*(curve.a-.5)+.14*(forms.b-.5))*mix(vec3f(1.),vec3f(.77,.956,.65),patina*.86);
@@ -153,5 +167,5 @@ fn riverbed(input: MaterialInput, base: vec3f, face: vec3f, cover: f32, current:
     let mapped=normalize(base+slope*(.69+.14*resting));
     let normal=normalize(mix(current.normal,select(base,mapped,USE_NORMALS),strength));
     return Rock(mix(current.color,dust,strength),normal,
-        mix(current.ao,clamp(input.ao,.14,1.)*soil.ao,strength),mix(current.gloss,soil.gloss+.08,strength));
+        mix(current.ao,clamp(pow(input.ao,1./2.2),.14,1.)*soil.ao,strength),mix(current.gloss,soil.gloss+.08,strength));
 }

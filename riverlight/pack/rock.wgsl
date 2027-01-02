@@ -23,17 +23,16 @@ fn outcrop(input: MaterialInput, pixel: f32) -> Rock {
     let u = select(vec3f(1.,0.,0.),vec3f(0.,0.,1.),abs(n.x)>abs(n.z));
     let v = select(vec3f(0.,-1.,0.),vec3f(0.,0.,-1.),abs(n.y)>.67);
     let axis = select(u,vec3f(1.,0.,0.),abs(n.y)>.67);
-    let gravel = input.material == 5u;
-    let origin = select(vec2f(0.,2448.), vec2f(2368.,816.),gravel);
-    let dimensions = select(vec2f(3.25,.1),vec2f(1.49,.018),gravel);
+    let origin = vec2f(0.,2448.);
+    const width = 3.25;
     let planar = vec2f(dot(p,axis),dot(p,v));
-    let lod = clamp(log2(max(.00001,pixel)*768./dimensions.x)-.55,0.,6.);
+    let lod = clamp(log2(max(.00001,pixel)*768./width)-.55,0.,6.);
     let m = floor(lod);
-    var q = planar/dimensions.x;
+    var q = planar/width;
     if RELIEF_STEPS>0 && lod<3. {
         let view = normalize(input.position);
-        let scale = dimensions.y*RELIEF_SCALE*(1.-smoothstep(1.5,3.,lod));
-        let travel = vec2f(dot(view,axis),dot(view,v))*scale/(dimensions.x*max(.29,-dot(view,n)));
+        let scale = (1.-smoothstep(1.5,3.,lod))*.1*RELIEF_SCALE;
+        let travel = vec2f(dot(view,axis),dot(view,v))*scale/(width*max(.29,-dot(view,n)));
         var last = 1.;
         for(var i=1; i<=RELIEF_STEPS; i++) {
             let z = f32(i)/f32(RELIEF_STEPS);
@@ -54,5 +53,5 @@ fn outcrop(input: MaterialInput, pixel: f32) -> Rock {
     let xy = micro.xy*2.-1.+(chip.xy-.5)*.32*(1.-smoothstep(.002,.025,pixel));
     let gradient = (axis*xy.x+v*xy.y)*inverseSqrt(max(.18,1.-dot(xy,xy)));
     let mapped = normalize(n+gradient-n*dot(n,gradient));
-    return Rock(pow(paint.rgb,vec3f(2.2)),select(n,mapped,USE_NORMALS),micro.b,micro.a);
+    return Rock(paint.rgb,select(n,mapped,USE_NORMALS),micro.b,micro.a);
 }

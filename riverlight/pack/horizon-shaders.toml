@@ -5,7 +5,7 @@ block_grid_size = [160,96,160]
 id = "riverlight"
 name = "Riverlight"
 version = "0.1.0"
-description = "Riverlight for Horizon · Native water optics, atmospheric scattering, LabPBR materials and wind."
+description = "Riverlight for Horizon Â· Native water optics, atmospheric scattering, LabPBR materials and wind."
 authors = ["Angais", "TheApple05"]
 
 [frame]
@@ -29,7 +29,7 @@ translucent_coverage = "pack"
 translucent_surface = true
 surface_material = true
 surface_albedo = true
-files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "visibility.wgsl", "dome.wgsl", "optics.wgsl", "bank.wgsl", "hidden.wgsl", "riverlight_mirror_depth.wgsl", "water.wgsl", "rock.wgsl", "estuary.wgsl", "wetfilm.wgsl", "leaves.wgsl"]
+files = ["light.wgsl", "air.wgsl", "aerial.wgsl", "visibility.wgsl", "dome.wgsl", "optics.wgsl", "bank.wgsl", "hidden.wgsl", "riverlight_mirror_depth.wgsl", "water.wgsl", "rock.wgsl", "estuary.wgsl", "erosion.wgsl", "scarp.wgsl", "wetfilm.wgsl", "leaves.wgsl"]
 reads = ["wave_phase","lamp_field","bank_previous","daylight","ground_grid"]
 
 [vertex]
@@ -53,13 +53,13 @@ files = ["light.wgsl", "visibility.wgsl"]
 
 [[resource]]
 name = "ground_grid"
-size = [112,3584]
+size = [256,7168]
 format = "rgba16float"
 keep = "view"
 
 [[before_world]]
 file = "ground_grid.wgsl"
-dispatch = [112,112,1]
+dispatch = [128,128,7]
 workgroup = [8,8,1]
 writes = ["ground_grid"]
 name = "Riverbed coverage and terrain normals"
@@ -264,11 +264,13 @@ sprites = ["riverlight:block/blade"]
 
 [[materials]]
 id = 4
-sprites = ["block/stone", "block/andesite", "block/tuff", "block/deepslate", "block/granite", "block/diorite"]
+blocks = ["stone"]
+sprites = ["block/stone", "block/tuff", "block/deepslate"]
 
 [[materials]]
 id = 5
-sprites = ["block/gravel", "block/coarse_dirt"]
+blocks = ["coarse_dirt"]
+sprites = ["block/coarse_dirt"]
 
 [[materials]]
 id = 6
@@ -614,33 +616,97 @@ sprites = ["block/stone"]
 
 [[materials]]
 id = 10
-sprites = [
-    "block/grass_block_top", "block/grass_block_side", "block/grass_block_side_overlay",
-    "block/grass_block_snow", "block/mycelium_top", "block/mycelium_side", "block/podzol_top",
-    "block/podzol_side", "block/moss_block", "block/pale_moss_block",
-]
-blocks = [
-    "grass_block", "mycelium", "podzol", "moss_block", "moss_carpet", "pale_moss_block",
-    "pale_moss_carpet",
-]
+sprites = ["block/grass_block_top", "block/grass_block_side", "block/grass_block_side_overlay", "block/grass_block_snow"]
+blocks = ["grass_block"]
 
 [[materials]]
 id = 11
-sprites = [
-    "block/dirt", "block/rooted_dirt", "block/mud", "block/packed_mud", "block/sand",
-    "block/red_sand", "block/clay", "block/dirt_path_top", "block/dirt_path_side",
-    "block/farmland", "block/farmland_moist", "block/soul_sand", "block/soul_soil",
-]
-blocks = [
-    "dirt", "coarse_dirt", "rooted_dirt", "mud", "packed_mud", "red_sand", "dirt_path",
-    "farmland", "soul_sand", "soul_soil", "sand", "gravel", "clay",
-]
+sprites = ["block/dirt"]
+blocks = ["dirt"]
+
+# Landforms distinguishes these blocks at each corner, even on a bank
+# whose four visible faces have the same texture.
+[[materials]]
+id = 29
+blocks = ["sand"]
+sprites = ["block/sand"]
+
+[[materials]]
+id = 30
+blocks = ["gravel"]
+sprites = ["block/gravel"]
+
+[[materials]]
+id = 31
+blocks = ["clay"]
+sprites = ["block/clay"]
+
+[[materials]]
+id = 32
+blocks = ["red_sand"]
+sprites = ["block/red_sand"]
+
+[[materials]]
+id = 33
+blocks = ["podzol"]
+sprites = ["block/podzol_top", "block/podzol_side"]
+
+[[materials]]
+id = 34
+blocks = ["moss_block"]
+sprites = ["block/moss_block"]
+
+[[materials]]
+id = 35
+blocks = ["rooted_dirt"]
+sprites = ["block/rooted_dirt"]
+
+[[materials]]
+id = 36
+blocks = ["granite"]
+sprites = ["block/granite"]
+
+[[materials]]
+id = 37
+blocks = ["andesite"]
+sprites = ["block/andesite"]
+
+[[materials]]
+id = 38
+blocks = ["diorite"]
+sprites = ["block/diorite"]
+
+[[materials]]
+id = 39
+blocks = ["sandstone"]
+sprites = ["block/sandstone", "block/sandstone_top", "block/sandstone_bottom"]
+
+[[materials]]
+id = 40
+blocks = ["red_sandstone"]
+sprites = ["block/red_sandstone", "block/red_sandstone_top", "block/red_sandstone_bottom"]
+
+[[materials]]
+id = 41
+blocks = ["mycelium"]
+sprites = ["block/mycelium_top", "block/mycelium_side"]
+
+[[materials]]
+id = 42
+blocks = ["pale_moss_block"]
+sprites = ["block/pale_moss_block"]
+
+[[materials]]
+id = 43
+blocks = ["mud", "packed_mud", "dirt_path", "farmland", "soul_sand", "soul_soil", "moss_carpet", "pale_moss_carpet"]
+sprites = ["block/mud", "block/packed_mud", "block/dirt_path_top", "block/dirt_path_side",
+    "block/farmland", "block/farmland_moist", "block/soul_sand", "block/soul_soil"]
 
 [[materials]]
 id = 12
 blocks = [
     "tuff", "mossy_cobblestone", "deepslate", "cobbled_deepslate", "calcite", "smooth_basalt",
-    "basalt", "sandstone", "red_sandstone", "blackstone", "netherrack", "end_stone", "bricks",
+    "basalt", "blackstone", "netherrack", "end_stone", "bricks",
     "stone_bricks", "mossy_stone_bricks", "cracked_stone_bricks", "chiseled_stone_bricks",
     "deepslate_bricks", "cracked_deepslate_bricks", "deepslate_tiles", "cracked_deepslate_tiles",
     "polished_deepslate", "chiseled_deepslate", "tuff_bricks", "polished_tuff", "chiseled_tuff",
@@ -657,8 +723,8 @@ blocks = [
     "polished_andesite_slab", "polished_andesite_stairs", "polished_diorite_slab",
     "polished_diorite_stairs", "polished_granite_slab", "polished_granite_stairs",
     "chiseled_quartz_block", "quartz_block", "quartz_bricks", "quartz_pillar", "quartz_slab",
-    "quartz_stairs", "smooth_quartz", "smooth_quartz_slab", "smooth_quartz_stairs", "granite",
-    "andesite", "diorite", "cobblestone", "cobblestone_stairs", "cobblestone_slab",
+    "quartz_stairs", "smooth_quartz", "smooth_quartz_slab", "smooth_quartz_stairs",
+    "cobblestone", "cobblestone_stairs", "cobblestone_slab",
     "cobblestone_wall",
 ]
 

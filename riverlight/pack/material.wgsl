@@ -8,17 +8,24 @@ fn material(input: MaterialInput) -> Surface {
     let pixel = max(length(dpdx(p)),length(dpdy(p)));
     let blade_span = fwidth(input.uv.y);
     let plant = (input.material>=1u && input.material<=3u) || (input.material>=7u && input.material<=9u);
-    let land=input.material==4u || input.material==5u || (input.material>=10u && input.material<=12u);
+    let mat=input.material;
+    let rock=mat==4u || (mat>=36u && mat<=38u);
+    let soil=mat==5u || mat==10u || mat==11u || (mat>=29u && mat<=31u);
     var base=input.normal;
     var bed=0.;
-    if land && input.fluid==0u {
-        let field=ground_sample(p);
-        let agreement=dot(field.xyz,input.normal);
-        // softness connected terrain. Back-facing and unsupported overhangs
-        // retain their own face normal instead of folding through the bank.
+    var cliff=0.;
+    var substrate=select(0.,1.,soil);
+    var deposits=vec2f(0.);
+    if (rock || soil) && input.fluid==0u {
+        let field=ground_sample(p,substrate);
+        let agreement=dot(field.normal,input.normal);
+        // Keep unsupported overhangs from folding through a bank.
         let softness=.86*smoothstep(.04,.52,agreement);
-        base=normalize(mix(input.normal,field.xyz,softness));
-        bed=smoothstep(.625,.992,field.w);
+        base=normalize(mix(input.normal,field.normal,softness));
+        substrate=field.substrate;
+        cliff=field.cliff;
+        deposits=field.deposits;
+        bed=smoothstep(.625,.992,deposits.y);
     }
     let shade = visibility(p,base,input.light.y,plant,input.fluid==1u)*cloud_visibility(p);
     if input.fluid==1u { return water(input,shade); }
@@ -51,19 +58,36 @@ fn material(input: MaterialInput) -> Surface {
     var ao = input.ao*mix(1.,map.b,.62);
     var color = input.albedo.rgb*input.tint.rgb;
     var gloss = spec.r;
-    if input.material==4u || input.material==5u {
-        let stone = outcrop(input,pixel);
-        color = mix(color,stone.color,.84);
-        n = stone.normal;
-        gloss = stone.gloss;
-        ao = stone.ao*input.ao;
-    }
-    if bed>.001 {
-        let deposits=riverbed(input,base,input.normal,bed,Rock(color,n,ao,gloss));
-        color=deposits.color;
-        n=deposits.normal;
-        ao=deposits.ao;
-        gloss=deposits.gloss;
+    if soil || rock {
+        // Like surface.fsh, mix the strata in texture space before lighting.
+        let id=select(select(2u,1u,mat==10u),mat,mat>=29u);
+        let unlit=pow(max(input.albedo.rgb,vec3f(0.)),vec3f(1./2.2));
+        var layer=Rock(unlit,n,ao,gloss);
+        if soil && substrate>.88 && (bed<.999 || length(p)>38.) {
+            layer=erosion(input,base,input.normal,deposits,id,layer);
+        }
+        if rock || substrate<.999 {
+            let stone=outcrop(input,pixel);
+            let weight=select(1.-smoothstep(.88,1.,substrate),1.,rock);
+            layer.color=mix(layer.color,stone.color,weight);
+            layer.normal=normalize(mix(layer.normal,stone.normal,weight));
+            layer.gloss=mix(layer.gloss,stone.gloss,weight);
+            layer.ao=mix(layer.ao,stone.ao*input.ao,weight);
+        }
+        if cliff>=.002 && deposits.y==0. {
+            layer=scarp(input,base,input.normal,cliff,substrate,layer);
+        }
+        if bed>.001 { layer=riverbed(input,base,input.normal,bed,substrate,layer); }
+        if soil && bed<.999 {
+            let world=p+frame.camera_position;
+            let variation=(cloud_field((world.xz+.53*world.y)/94.).b-.5)*smoothstep(.88,1.,substrate);
+            layer.color*=1.+variation*.34;
+            if id==1u { layer.color*=1.+vec3f(.13,.012,-.13)*variation; }
+        }
+        color=pow(max(layer.color,vec3f(0.)),vec3f(2.2));
+        n=layer.normal;
+        ao=layer.ao;
+        gloss=layer.gloss;
     }
     let porosity = select(spec.b*255./64.,.35,spec.b>.25);
     let film = wet_film(input,color,gloss,n);
