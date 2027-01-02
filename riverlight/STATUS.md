@@ -21,11 +21,18 @@ No profile is certified visually equivalent. The field and frame effects use Hor
 | --- | --- |
 | [Horizon self-check](https://github.com/TheApple05/horizon/actions/runs/53247187336) | All 11 jobs passed on the renderer revision below. |
 | [Windows shader tools and installer](https://github.com/TheApple05/horizon/actions/runs/53246765201/job/164894525495) | 252 shader tests passed, 8 daily tests ignored and 6 installer tests passed. The packaged shader and loose files matched. |
+| [Windows game and control tool](https://github.com/TheApple05/horizon/actions/runs/53246765201/job/164896531126) | The client and control tool built. All 16 Riverlight renderer tests passed. The local Windows run below used this artifact. |
 | [Required Vulkan adapter on Linux](https://github.com/TheApple05/horizon/actions/runs/53246765201/job/164894525722) | 46 tests passed and 2 stock tests were ignored. Coverage includes the full pipeline, visible and occluded sky, waterline locks, shared bed vertices and remeshing after edits. The adapter runs in software. |
 
 The Windows shader job and local pack at `862a38e275f80de0e857f1292967964d2d938f16` produced shader SHA-256 `f0cd6dfaa7ba785a7fa02fa09c1d6501176a562705192c4eced64d890c9f0bee`. The local converted material ZIP has SHA-256 `f319cffb414fa92d2016f0df0f29e82b0c8acaffe611d1371a44eedccc422899`.
 
-A development run with the earlier 20-stage pack on a GeForce RTX 3090 rendered a copied world in native 1920×1080 Vulkan. The River profile loaded 1,456 layers each of block colour and LabPBR maps at 512 px. After the terrain meshes rebuilt, two camera angles drew 232 and 185 sections with 2,037 resident. The client was capped at 30 FPS for this functional check. These numbers describe loaded geometry only. The original Java scene and its performance remain unmeasured.
+### Windows river scene
+
+The [sunrise frame](morning.png) comes directly from the Windows client at the revision above. The River preset ran offscreen on an RTX 3090 with Vulkan at native 1920×1080, eight chunks of render distance and six of simulation distance. Both block colour and LabPBR loaded 1,456 layers at 512 px. After the terrain rebuild, the copied world had 329 chunks loaded, none pending and 2,037 resident sections.
+
+The river bend drew 185 sections in clear weather and in rain. A fixed camera produced 24 distinct frames of rippling water. The export clock was 30 frames per second and the live client was capped for the check. Neither value measures throughput.
+
+The close views still show a sharp change in bed shading, faceted slopes and stretched bark on some branches. A thin blue seam crosses part of the distant reflection at sunrise. The [author’s river view](https://github.com/Angais/Riverlight-Shaders/blob/ce76e9cb053f30464627b318b1bc30d42e873f29/notes/images/river.jpg) shows a different landscape. A matched Java recording and uncapped timings remain outstanding.
 
 ## What is checked
 

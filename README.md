@@ -1,10 +1,14 @@
 # Riverlight for Horizon
 
-A native Rust and WGSL project exploring how far Horizon can take a river scene. The same client builds the riverbank, grows the trees and runs the wave spectrum on the GPU.
+[**Build and install on Windows**](riverlight/README.md) · [Shader code](riverlight/pack) · [Landscape mesher](crates/horizon-client-render/src/mesher/riverlight.rs) · [Test results and open work](riverlight/STATUS.md)
 
-[**Build and install on Windows**](riverlight/README.md) · [Rendering code](riverlight/pack) · [Landscape mesher](crates/horizon-client-render/src/mesher/riverlight.rs) · [Coverage and testing](riverlight/STATUS.md)
+![Morning sun over the water, with grass and birch trees on the near bank](riverlight/morning.png)
 
-> Experimental community fork. Visual parity and performance are still being measured. Credit to [Angais](https://github.com/Angais/Riverlight-Shaders) for Riverlight.
+*Captured in Horizon on Windows at native 1920×1080. River preset, Vulkan, GeForce RTX 3090.*
+
+This community port brings [Angais’s Riverlight](https://github.com/Angais/Riverlight-Shaders) to Horizon. Rust builds the banks and branches from the world’s blocks. A 21-stage shader pack animates four bands of waves, traces reflections and lights the canopy from both sides.
+
+**Development build.** Use the [Riverlight Windows build](https://github.com/TheApple05/horizon/actions/runs/53246765201) or build this branch from source. The stock Horizon downloads and benchmarks below apply to the upstream game. Visual parity and the 20× performance target are still open.
 
 ---
 
