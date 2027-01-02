@@ -293,8 +293,32 @@ impl Renderer {
             0
         };
         {
-            let draw_sky =
-                !defer_sky && (frame.title || (sky_visible && (frame.skybox || frame.end_sky)));
+            // Riverlight computes its own sun, moon and stars. When no other
+            // writer needs a sky underneath it, shade only the uncovered pixels.
+            // Scaled and individually timed skies remain in their own pass.
+            let late_sky = native
+                .and_then(|n| (n as &dyn std::any::Any).downcast_ref::<native_pack::NativePack>())
+                .filter(|pack| {
+                    !native_sky_pass
+                        && !pack_post
+                        && !pack_draws_sky
+                        && !pack_draws_terrain
+                        && !pass_primitives
+                        && !frame.dark_disc
+                        && frame.skybox
+                        && !frame.end_sky
+                        && sky_visible
+                        && msaa.is_none()
+                        && !vis_frame
+                        && mod_celestial_vertices == 0
+                        && visible_stars.is_none()
+                        && self.info.backend != wgpu::Backend::Gl
+                        && self.executor.is_some_and(|c| c.hides_sun && c.hides_moon)
+                        && pack.sky.as_ref().is_some_and(|sky| sky.after_solid)
+                });
+            let draw_sky = late_sky.is_none()
+                && !defer_sky
+                && (frame.title || (sky_visible && (frame.skybox || frame.end_sky)));
             let after_sky = pass_primitives && !pack_draws_sky && !pack_draws_terrain;
             // The ordinary sky has no depth and fs_solid_msaa writes alpha one.
             // Keep the seed for any other sky/terrain writer or AfterSky draws.
@@ -1061,7 +1085,12 @@ impl Renderer {
                 drop(pass);
                 pass = world_passes.plain_pass(encoder);
             }
-            if defer_sky {
+            if let Some(pack) = late_sky {
+                pass.stage(self.own_timing.as_mut(), "sky");
+                pass.set_bind_group(0, &self.group, &[]);
+                pack.draw_sky(&mut pass);
+                world_passes.bind(&mut pass);
+            } else if defer_sky {
                 pass.stage(self.own_timing.as_mut(), "sky");
                 pass.set_bind_group(0, &self.group, &[]);
                 if frame.skybox {

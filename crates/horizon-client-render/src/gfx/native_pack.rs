@@ -741,7 +741,10 @@ impl NativePack {
                     stage,
                     constants,
                     format,
-                    scale,
+                    (
+                        scale,
+                        report.manifest.id == "riverlight" && !end_sky && scale.unwrap_or(1.) == 1.,
+                    ),
                 )
             })
             .transpose()?;

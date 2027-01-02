@@ -74,7 +74,7 @@ jobs:
           sudo apt-get install -y -qq --no-install-recommends pkg-config libasound2-dev libudev-dev mesa-vulkan-drivers libvulkan1
           rustup update stable --no-self-update
       - name: Exercise geometry, material and shadow draws
-        run: cargo +stable test --locked -p horizon-client-render --lib -- riverlight gfx::occlusion::tests --nocapture
+        run: cargo +stable test --locked -p horizon-client-render --lib -- riverlight gfx::occlusion::tests gfx::native_sky::tests --nocapture
   game:
     needs: [shader, renderer]
     if: github.repository == 'TheApple05/horizon' && (github.event_name == 'workflow_dispatch' || contains(github.event.head_commit.message, '[windows]'))

@@ -25,6 +25,8 @@ const PACK_ENTRY: &str = "
 ";
 
 pub struct NativeSky {
+    /// The full-resolution Riverlight sky can run behind opaque geometry.
+    pub(super) after_solid: bool,
     pipeline: wgpu::RenderPipeline,
     pub label: String,
     /// `[sky] reads`: none without.
@@ -245,6 +247,7 @@ fn pipeline(
     fragment: &str,
     constants: &[(&str, f64)],
     format: wgpu::TextureFormat,
+    after_solid: bool,
 ) -> wgpu::RenderPipeline {
     let options = wgpu::PipelineCompilationOptions {
         constants,
@@ -263,7 +266,13 @@ fn pipeline(
         depth_stencil: Some(wgpu::DepthStencilState {
             format: wgpu::TextureFormat::Depth32Float,
             depth_write_enabled: Some(false),
-            depth_compare: Some(wgpu::CompareFunction::Always),
+            // vs_sky emits z = 0. The normal sky pass clears to zero,
+            // and the late pass preserves nonzero terrain depth.
+            depth_compare: Some(if after_solid {
+                wgpu::CompareFunction::Equal
+            } else {
+                wgpu::CompareFunction::Always
+            }),
             stencil: Default::default(),
             bias: Default::default(),
         }),
@@ -318,7 +327,7 @@ impl NativeSky {
         stage: &CheckedStage,
         constants: &[(String, f64)],
         format: wgpu::TextureFormat,
-        scale: Option<f32>,
+        (scale, after_solid): (Option<f32>, bool),
     ) -> Result<Self, String> {
         let limits = device.limits();
         let others = super::native_material::terrain_entries();
@@ -339,10 +348,12 @@ impl NativeSky {
                 "horizon_sky_fs_pack",
                 &present,
                 format,
+                after_solid,
             )
         })
         .map_err(|e| format!("{}: {e}", stage.file))?;
         Ok(Self {
+            after_solid,
             pipeline,
             label: stage.label.clone(),
             kept,
@@ -588,7 +599,7 @@ mod tests {
                     &stage,
                     &[],
                     format,
-                    None,
+                    (None, false),
                 );
                 let internal = pollster::block_on(internal.pop());
                 assert!(
@@ -643,7 +654,7 @@ mod tests {
         );
 
         let gain = [("gain".to_owned(), 1.0)];
-        let draw = |stage: &CheckedStage, vanilla: bool| -> Vec<u8> {
+        let draw = |stage: &CheckedStage, vanilla: bool, behind: Option<f32>| -> Vec<u8> {
             let pack = (&frame, None);
             let sky = NativeSky::new(
                 &device,
@@ -652,7 +663,7 @@ mod tests {
                 stage,
                 &gain,
                 format,
-                None,
+                (None, behind.is_some()),
             )
             .unwrap();
             let pipeline = if vanilla {
@@ -662,7 +673,15 @@ mod tests {
                     label: None,
                     source: wgpu::ShaderSource::Naga(std::borrow::Cow::Owned(module)),
                 });
-                pipeline(&device, &layout, &module, "horizon_sky_fs_sky", &[], format)
+                pipeline(
+                    &device,
+                    &layout,
+                    &module,
+                    "horizon_sky_fs_sky",
+                    &[],
+                    format,
+                    false,
+                )
             } else {
                 sky.pipeline.clone()
             };
@@ -711,7 +730,7 @@ mod tests {
                     depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
                         view: &depth_view,
                         depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Clear(0.0),
+                            load: wgpu::LoadOp::Clear(behind.unwrap_or(0.0)),
                             store: wgpu::StoreOp::Discard,
                         }),
                         stencil_ops: None,
@@ -755,16 +774,20 @@ mod tests {
                 .collect()
         };
         let same = stage("fn sky(input: SkyInput) -> vec4<f32> { return input.color; }\n");
-        let vanilla = draw(&same, true);
-        for (got, want) in draw(&same, false).iter().zip(&vanilla) {
+        let vanilla = draw(&same, true, None);
+        for (got, want) in draw(&same, false, None).iter().zip(&vanilla) {
             assert!(got.abs_diff(*want) <= 1, "{got} {want}");
         }
+        // Riverlight uses the same colour and depth target after terrain.
+        // Only an untouched clear-depth pixel may receive the sky.
+        assert_eq!(draw(&same, false, Some(0.0)), draw(&same, false, None));
+        assert_eq!(draw(&same, false, Some(0.5)), vec![0; 4 * 4 * 4]);
         // The top row looks up into the sky disc, the bottom one down into the fog.
         assert_ne!(vanilla[..4], vanilla[vanilla.len() - 4..]);
         let half = stage(
             "override gain: f32;\nfn sky(input: SkyInput) -> vec4<f32> { return vec4(input.color.rgb * gain * 0.5, 0.25); }\n",
         );
-        let halved = draw(&half, false);
+        let halved = draw(&half, false, None);
         // Half the light is 0.5^(1/2.2) of the encoded value.
         let encoded_half = 0.5f32.powf(1.0 / 2.2);
         for (got, want) in halved.chunks(4).zip(vanilla.chunks(4)) {
@@ -858,7 +881,7 @@ mod tests {
             &st,
             &[],
             format,
-            Some(0.5),
+            (Some(0.5), false),
         )
         .unwrap();
         let small = sky.small.as_mut().expect("scale 0.5 allocates Small");
